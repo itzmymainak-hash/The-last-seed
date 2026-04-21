@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Garden Survival: Full Grass Background</title>
+    <style>
+        body { margin: 0; background: #1a1a1a; display: flex; justify-content: center; align-items: center; height: 100vh; color: #fff; font-family: 'Courier New', monospace; overflow: hidden; }
+        #ui-layer { position: absolute; top: 20px; width: 90%; display: flex; justify-content: space-between; z-index: 10; pointer-events: none; }
+        .stat-box { background: rgba(0,0,0,0.85); padding: 15px; border-radius: 12px; border: 2px solid #555; font-size: 16px; pointer-events: auto; min-width: 200px; }
+        #energy-bar-container { width: 100%; height: 10px; background: #222; border: 1px solid #fff; margin-top: 5px; overflow: hidden; }
+        #energy-fill { width: 100%; height: 100%; background: #ffcc00; transition: width 0.2s linear; }
+        #music-btn { padding: 8px 15px; font-size: 13px; cursor: pointer; background: #ff4444; color: white; border: none; border-radius: 6px; margin-top: 10px; font-weight: bold; width: 100%; }
+        .screen { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.92); display: none; flex-direction: column; justify-content: center; align-items: center; z-index: 100; text-align: center; }
+        .screen button { padding: 18px 45px; font-size: 22px; cursor: pointer; background: #4ca153; color: white; border: none; border-radius: 8px; }
+        canvas { width: 95vw; height: 80vh; object-fit: contain; image-rendering: pixelated; border: 4px solid #222; }
+    </style>
+</head>
+<body>
+
+    <audio id="bgMusic" loop preload="auto">
+        <source src="https://fluttering-aquamarine-7atlypnt93.edgeone.app/Untitled.mp3" type="audio/mpeg">
+    </audio>
+    <audio id="growthSound" preload="auto">
+        <source src="https://screeching-aqua-hpjig2otjm.edgeone.app/%D1%80.mp3" type="audio/mpeg">
+    </audio>
+
+    <div id="ui-layer">
+        <div class="stat-box">
+            ⚡ ЭНЕРГИЯ
+            <div id="energy-bar-container"><div id="energy-fill"></div></div>
+            <button id="music-btn" onclick="toggleMusic()">🔇 ВКЛЮЧИТЬ МУЗЫКУ</button>
+        </div>
+        <div class="stat-box" style="min-width: 100px; text-align: center;">🌸 САД: <span id="flower-count">0</span> / 5</div>
+    </div>
+
+    <div id="win-screen" class="screen">
+        <h1 style="color: #ffcc00;">ПОБЕДА!</h1>
+        <button onclick="resetGame()">ИГРАТЬ ЕЩЕ РАЗ</button>
+    </div>
+
+    <div id="lose-screen" class="screen">
+        <h1 style="color: #ff4444;">ВЫ ЗАСОХЛИ</h1>
+        <button onclick="resetGame()">ПОПРОБОВАТЬ СНОВА</button>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+<script>
+// ==========================================
+// ТВОИ ТЕКСТУРЫ
+// ==========================================
+const GRASS_URL  = "https://i.postimg.cc/430dkyFz/Chat-GPT-Image-Mar-17-2026-08-42-25-PM.png";
+const GROUND_URL = "https://i.postimg.cc/SQfhcjfk/Chat-GPT-Image-Mar-17-2026-08-35-12-PM.png";
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+canvas.width = 1200; canvas.height = 800;
+ctx.imageSmoothingEnabled = false;
+
+// Параметры грядки (земли)
+const dirtArea = {
+    x: 200,
+    y: 150,
+    w: 800,
+    h: 500
+};
+
+// Загрузка текстур
+let groundImg = new Image(); groundImg.crossOrigin = "anonymous";
+let grassImg = new Image();  grassImg.crossOrigin = "anonymous";
+let groundPattern, grassPattern;
+
+groundImg.src = GROUND_URL;
+groundImg.onload = () => { groundPattern = ctx.createPattern(groundImg, 'repeat'); };
+grassImg.src = GRASS_URL;
+grassImg.onload = () => { grassPattern = ctx.createPattern(grassImg, 'repeat'); };
+
+// --- ЗВУК ---
+const music = document.getElementById('bgMusic');
+const growthSfx = document.getElementById('growthSound');
+const mBtn = document.getElementById('music-btn');
+
+function toggleMusic() {
+    if (music.paused) {
+        music.play().then(() => {
+            mBtn.innerText = "🎵 МУЗЫКА: ВКЛ";
+            mBtn.style.background = "#4ca153";
+        });
+    } else {
+        music.pause();
+        mBtn.innerText = "🔇 МУЗЫКА: ВЫКЛ";
+        mBtn.style.background = "#555";
+    }
+}
+
+function playGrowthSound() {
+    growthSfx.currentTime = 0;
+    growthSfx.play().catch(e => {});
+}
+
+// --- ИГРА ---
+const SEED_SIZE = 40;
+const FINAL_SIZE = 220;
+const GROWTH_TIME = 4000; 
+
+const ASSETS = {
+    seed: 'https://i.postimg.cc/W4rsfPtd/seed.png',
+    stage1: 'https://i.postimg.cc/4NVdStMk/sprout.png',
+    stage2: 'https://i.postimg.cc/nc4Fkxs5/sprout-2.png',
+    stage3: 'https://i.postimg.cc/52pn8HfF/sprout-3-removebg-preview.png',
+    stage4: 'https://i.postimg.cc/wBZYz4yV/sprout-4.png'
+};
+
+const keys = {};
+const images = {};
+let finishedPlants = [];
+let gameActive = true;
+
+Object.entries(ASSETS).forEach(([key, url]) => {
+    const img = new Image(); img.src = url; img.crossOrigin = "anonymous";
+    images[key] = img;
+});
+
+let player = { x: 580, y: 380, size: SEED_SIZE, speed: 2, rotation: 0, isPlanted: false, energy: 100 };
+let currentPlant = { x: 0, y: 0, stage: 0, timer: 0, active: false };
+
+function resetGame() {
+    finishedPlants = [];
+    player = { x: 580, y: 380, size: SEED_SIZE, speed: 2, rotation: 0, isPlanted: false, energy: 100 };
+    currentPlant = { active: false };
+    gameActive = true;
+    document.getElementById('flower-count').innerText = "0";
+    document.getElementById('win-screen').style.display = 'none';
+    document.getElementById('lose-screen').style.display = 'none';
+}
+
+window.addEventListener('keydown', e => keys[e.code] = true);
+window.addEventListener('keyup', e => keys[e.code] = false);
+
+function update() {
+    if (!gameActive) return;
+
+    player.energy -= (player.isPlanted ? 0.008 : 0.003);
+    if (player.energy <= 0) {
+        gameActive = false;
+        document.getElementById('lose-screen').style.display = 'flex';
+    }
+
+    if (!player.isPlanted) {
+        let dx = 0, dy = 0;
+        if (keys['KeyW']) dy -= player.speed;
+        if (keys['KeyS']) dy += player.speed;
+        if (keys['KeyA']) { dx -= player.speed; player.rotation -= 0.1; }
+        if (keys['KeyD']) { dx += player.speed; player.rotation += 0.1; }
+        
+        player.x = Math.max(0, Math.min(canvas.width - player.size, player.x + dx));
+        player.y = Math.max(0, Math.min(canvas.height - player.size, player.y + dy));
+        
+        // Сажать можно ТОЛЬКО на земле
+        if (keys['Space']) {
+            const centerX = player.x + player.size/2;
+            const centerY = player.y + player.size/2;
+            
+            if (centerX > dirtArea.x && centerX < dirtArea.x + dirtArea.w &&
+                centerY > dirtArea.y && centerY < dirtArea.y + dirtArea.h) {
+                player.isPlanted = true;
+                currentPlant = { active: true, x: player.x, y: player.y, stage: 1, timer: Date.now() };
+                playGrowthSound();
+            }
+        }
+    } else {
+        if (currentPlant.stage < 4 && Date.now() - currentPlant.timer > GROWTH_TIME) {
+            currentPlant.stage++;
+            currentPlant.timer = Date.now();
+            playGrowthSound();
+        }
+        if (currentPlant.stage === 4 && keys['KeyE']) {
+            finishedPlants.push({ x: currentPlant.x, y: currentPlant.y, size: FINAL_SIZE });
+            player.isPlanted = false; currentPlant.active = false;
+            player.energy = Math.min(100, player.energy + 50);
+            document.getElementById('flower-count').innerText = finishedPlants.length;
+            if (finishedPlants.length >= 5) {
+                gameActive = false; document.getElementById('win-screen').style.display = 'flex';
+            }
+        }
+    }
+    document.getElementById('energy-fill').style.width = player.energy + "%";
+}
+
+function draw() {
+    // 1. Рисуем ТРАВУ (Фон) — на ВЕСЬ экран
+    if (grassPattern) {
+        ctx.fillStyle = grassPattern;
+    } else {
+        ctx.fillStyle = '#3e8948';
+    }
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // 2. Рисуем ЗЕМЛЮ (Грядку) — только в центре
+    if (groundPattern) {
+        ctx.fillStyle = groundPattern;
+    } else {
+        ctx.fillStyle = '#5d4037';
+    }
+    ctx.fillRect(dirtArea.x, dirtArea.y, dirtArea.w, dirtArea.h);
+    
+    // Рамка грядки
+    ctx.strokeStyle = "rgba(0,0,0,0.2)";
+    ctx.lineWidth = 5;
+    ctx.strokeRect(dirtArea.x, dirtArea.y, dirtArea.w, dirtArea.h);
+
+    // Цветы
+    finishedPlants.forEach(p => {
+        if (images.stage4.complete) ctx.drawImage(images.stage4, p.x - p.size/4, p.y - p.size/1.2, p.size, p.size);
+    });
+
+    // Рост
+    if (currentPlant.active) {
+        const img = images[`stage${currentPlant.stage}`];
+        const pSize = [0, 65, 115, 170, FINAL_SIZE][currentPlant.stage];
+        if (img && img.complete) ctx.drawImage(img, currentPlant.x - pSize/4, currentPlant.y - pSize/1.2, pSize, pSize);
+        ctx.fillStyle = "white"; ctx.font = "bold 20px Courier New";
+        if (currentPlant.stage < 4) {
+            let progress = Math.floor(((Date.now() - currentPlant.timer) / GROWTH_TIME) * 100);
+            ctx.fillText(`${progress}%`, currentPlant.x + 5, currentPlant.y - 80);
+        } else { ctx.fillStyle = "#ffff00"; ctx.fillText("E - СОБРАТЬ", currentPlant.x - 30, currentPlant.y - 80); }
+    }
+
+    // Игрок
+    if (!player.isPlanted) {
+        ctx.save();
+        ctx.translate(player.x + player.size/2, player.y + player.size/2);
+        ctx.rotate(player.rotation);
+        if (images.seed.complete) ctx.drawImage(images.seed, -player.size/2, -player.size/2, player.size, player.size);
+        ctx.restore();
+    }
+}
+
+function gameLoop() { update(); draw(); requestAnimationFrame(gameLoop); }
+gameLoop();
+</script>
+</body>
+</html>
